@@ -50,6 +50,13 @@ window.__ModuleLoader__.load({
 .lg-dot{width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-label-tertiary)}
 .lg-dot.is-live{background:var(--dsw-alias-state-success-primary)}
 .lg-empty{padding:16px;color:var(--dsw-alias-label-tertiary);font-size:12px}
+.lg-set{display:flex;flex-direction:column;gap:8px}
+.lg-set-row{display:flex;align-items:center;gap:10px}
+.lg-set-label{font-size:13px;color:var(--dsw-alias-label-primary);min-width:96px}
+.lg-set-select{height:30px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-3);color:var(--dsw-alias-label-primary);border-radius:8px;padding:0 8px;font:inherit;font-size:13px}
+.lg-set-note{font-size:12px;line-height:1.6;color:var(--dsw-alias-label-secondary);word-break:break-word}
+.lg-set-actions{display:flex;gap:8px}
+.lg-set-files{font-size:11px;line-height:1.7;color:var(--dsw-alias-label-tertiary);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 `;
 
 		function logsDefinition() {
@@ -227,25 +234,6 @@ window.__ModuleLoader__.load({
 				h("style", { "data-plugin-css": "dsh-logs", dangerouslySetInnerHTML: { __html: CSS } }),
 				h("div", { className: "lg-bar" },
 					h("select", {
-						className: "lg-select",
-						value: info !== null && typeof info.retention === "string" ? info.retention : "week",
-						title: "磁盘日志保留多久（按天切分文件），过期自动删除",
-						onChange: (event) => {
-							const next = event.target.value;
-							fetch("/dsh-logs/retention", {
-								method: "POST",
-								credentials: "same-origin",
-								headers: { "content-type": "application/json" },
-								body: JSON.stringify({ retention: next }),
-							}).then(() => pullInfo()).catch(() => {});
-						},
-					},
-						h("option", { value: "day" }, "保留 1 天"),
-						h("option", { value: "week" }, "保留 1 周"),
-						h("option", { value: "month" }, "保留 1 个月"),
-						h("option", { value: "never" }, "永不删除"),
-						h("option", { value: "manual" }, "手动清理")),
-					h("select", {
 						className: "lg-select", value: level, title: "最低级别",
 						onChange: (event) => setLevel(event.target.value),
 					}, LEVELS.map((item) => h("option", { key: item, value: item }, item))),
@@ -359,6 +347,87 @@ window.__ModuleLoader__.load({
 			};
 		}
 
+		const RETENTION_LABELS = {
+			day: "保留 1 天",
+			week: "保留 1 周（默认）",
+			month: "保留 1 个月",
+			never: "永不删除",
+			manual: "手动清理",
+		};
+
+		/** 设置页里的「日志」一节：留存策略、磁盘占用、立即清理。 */
+		function LogsSettings() {
+			const [info, setInfo] = react.useState(null);
+			const [busy, setBusy] = react.useState("");
+			const [note, setNote] = react.useState("");
+
+			const refresh = react.useCallback(() => {
+				fetch("/dsh-logs/info", { credentials: "same-origin" })
+					.then((response) => response.json())
+					.then((data) => { if (data !== null && data.ok === true) setInfo(data) })
+					.catch(() => {});
+			}, []);
+
+			react.useEffect(() => {
+				refresh();
+				const timer = setInterval(refresh, 5000);
+				return () => clearInterval(timer);
+			}, [refresh]);
+
+			const choose = (value) => {
+				setBusy("save");
+				fetch("/dsh-logs/retention", {
+					method: "POST",
+					credentials: "same-origin",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ retention: value }),
+				})
+					.then((response) => response.json())
+					.then((data) => {
+						setNote(data?.ok === true ? `已保存：${RETENTION_LABELS[value] ?? value}${data.removed > 0 ? `，清理了 ${data.removed} 个文件` : ""}` : `保存失败：${data?.error ?? ""}`);
+						refresh();
+					})
+					.catch(() => setNote("保存失败"))
+					.finally(() => setBusy(""));
+			};
+
+			const prune = () => {
+				setBusy("prune");
+				fetch("/dsh-logs/prune", { method: "POST", credentials: "same-origin" })
+					.then((response) => response.json())
+					.then((data) => {
+						setNote(data?.ok === true ? `已清理 ${data.removed} 个过期文件` : "清理失败");
+						refresh();
+					})
+					.catch(() => setNote("清理失败"))
+					.finally(() => setBusy(""));
+			};
+
+			const total = info === null ? 0 : Number(info.totalBytes ?? 0);
+			const files = info === null || !Array.isArray(info.files) ? [] : info.files;
+
+			return h("div", { className: "lg-set" },
+				h("div", { className: "lg-set-row" },
+					h("span", { className: "lg-set-label" }, "磁盘日志保留"),
+					h("select", {
+						className: "lg-set-select",
+						value: info !== null && typeof info.retention === "string" ? info.retention : "week",
+						disabled: busy !== "",
+						onChange: (event) => choose(event.target.value),
+					}, ["day", "week", "month", "never", "manual"].map((value) => h("option", { key: value, value }, RETENTION_LABELS[value])))),
+				h("div", { className: "lg-set-note" },
+					`当前目录 ${info === null ? "…" : info.file} · 共 ${files.length} 个文件 ${Math.round(total / 1024)}KB`),
+				h("div", { className: "lg-set-note" },
+					"文件按本地日期切分（dsh-logs-YYYY-MM-DD.log）；启动时和每小时按策略清理过期文件。"),
+				h("div", { className: "lg-set-actions" },
+					h("button", { className: "lg-btn", type: "button", disabled: busy !== "", onClick: prune }, busy === "prune" ? "清理中…" : "清理已过期"),
+					h("button", { className: "lg-btn", type: "button", disabled: busy !== "", onClick: refresh }, "刷新")),
+				note.length > 0 ? h("div", { className: "lg-set-note" }, note) : null,
+				files.length > 0
+					? h("div", { className: "lg-set-files" }, files.slice(0, 8).map((file) => h("div", { key: file.name }, `${file.name} · ${Math.round(file.size / 1024)}KB`)))
+					: null);
+		}
+
 		function apply(ctx) {
 			ctx.effect(() => installClientLogForwarding(), "logs: client capture");
 			ctx.effect(() => {
@@ -372,6 +441,11 @@ window.__ModuleLoader__.load({
 
 			ctx.inject(["slots"], (scope) => {
 				if (!scope || !scope.slots || typeof scope.slots.register !== "function") return;
+				// 设置页里也放一份，免得只在日志面板里找得到。
+				scope.slots.inject("settings.section", () => scope.slots.register(
+					{ name: "settings.section", id: "dsh-logs", order: 62, label: () => "日志" },
+					() => h(LogsSettings)
+				));
 				scope.slots.inject("sidebar.right.pane.tab", () => scope.slots.register(
 					{ name: "sidebar.right.pane.tab", key: TAB_ID },
 					() => h(LogsTab)));
