@@ -20,7 +20,7 @@ window.__ModuleLoader__.load({
 		const TAIL_URL = "/dsh-logs/tail";
 		const INFO_URL = "/dsh-logs/info";
 		const CLEAR_URL = "/dsh-logs/clear";
-		const MAX_LINES = 5000;
+		const MAX_LINES = 10000;
 		const LEVELS = ["debug", "info", "warn", "error"];
 
 		const CSS = `
@@ -93,7 +93,7 @@ window.__ModuleLoader__.load({
 			const pull = react.useCallback(() => {
 				if (pausedRef.current) return;
 				const since = sinceRef.current;
-				fetch(`${TAIL_URL}?since=${since}&limit=800`, { credentials: "same-origin" })
+				fetch(`${TAIL_URL}?since=${since}&limit=2000`, { credentials: "same-origin" })
 					.then((res) => res.json())
 					.then((data) => {
 						if (data === null || data.ok !== true || !Array.isArray(data.lines)) return;
@@ -211,7 +211,8 @@ window.__ModuleLoader__.load({
 					h("span", { className: "lg-dot" + (paused ? "" : " is-live") }),
 					h("span", null, paused ? "已暂停（仍在后台记录）" : "实时"),
 					h("span", null, `${visible.length} / ${lines.length} 条`),
-					info === null ? null : h("span", null, `缓冲 ${info.kept} 条${info.dropped > 0 ? ` · 已丢弃 ${info.dropped}` : ""}`),
+					info === null ? null : h("span", null, `缓冲 ${info.kept} 条${info.dropped > 0 ? ` · 已丢弃 ${info.dropped} 条（环形上限 5000）` : ""}`),
+					info === null || info.dropped === 0 ? null : h("span", { style: { color: "var(--dsw-alias-state-warn-primary)" } }, "早期的行已被挤出缓冲"),
 					h("span", { style: { marginLeft: "auto" } }, "上滑可回看，滑到底自动跟随")));
 		}
 
