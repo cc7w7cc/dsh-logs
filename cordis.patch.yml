@@ -1,0 +1,5 @@
+# dsh-logs：把全局日志查看器的 Host 半边装进 profile。客户端半边在 dsh.client 里，
+# 自己注册右侧栏页面类型，不需要覆盖任何 shipped 行。
+- insert:
+    - id: logs
+      name: 'dsh-logs'

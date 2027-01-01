@@ -1,0 +1,35 @@
+{
+  "name": "dsh-logs",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "DeepSeek Harness 插件：全局日志查看器（类似 journalctl -f），持续推送主机与所有插件的日志，支持级别/来源过滤、暂停跟随、复制导出",
+  "main": "lib/index.js",
+  "license": "MIT",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./client/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "client",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cc7w7cc/dsh-logs.git"
+  },
+  "keywords": ["dsh", "dsh-plugin", "logs", "journalctl"]
+}

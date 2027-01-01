@@ -1,0 +1,242 @@
+// dsh-logs client half — a right-sidebar tab that tails the global log.
+//
+// The Host captures every `console` line into a ring buffer and serves it from
+// `/dsh-logs/tail?since=<seq>`; this panel polls once a second, keeps its own
+// copy, and does all filtering locally, so pausing costs nothing (the Host keeps
+// recording, the view simply stops advancing).
+window.__ModuleLoader__.load({
+	id: "dsh-logs",
+	factory: (require) => {
+		var module = { exports: {} };
+		var exports = module.exports;
+		var react = require("react");
+		var h = react.createElement;
+
+		const name = "logs-client";
+		// `sidebarRightTabs` registers the page type, `sidebarRight` opens it.
+		const inject = ["slots", "sidebarRightTabs"];
+		const KIND = "dsh-logs";
+		const TAB_ID = "dsh-logs/tail";
+		const TAIL_URL = "/dsh-logs/tail";
+		const INFO_URL = "/dsh-logs/info";
+		const CLEAR_URL = "/dsh-logs/clear";
+		const MAX_LINES = 5000;
+		const LEVELS = ["debug", "info", "warn", "error"];
+
+		const CSS = `
+.lg-root{position:absolute;inset:0;display:flex;flex-direction:column;min-height:0;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-size:12px}
+.lg-bar{display:flex;gap:6px;align-items:center;padding:6px 8px;border-bottom:1px solid var(--dsw-alias-border-l1);flex-wrap:wrap;flex:0 0 auto}
+.lg-btn{appearance:none;font:inherit;cursor:pointer;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);border-radius:7px;padding:4px 10px;font-size:11px;line-height:1.5;white-space:nowrap;transition:background .12s ease}
+.lg-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+.lg-btn:disabled{opacity:.45;cursor:default}
+.lg-btn.is-on{background:var(--dsw-alias-brand-primary);border-color:transparent;color:var(--dsw-alias-bg-base)}
+.lg-input{flex:1;min-width:90px;height:26px;box-sizing:border-box;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-3);color:var(--dsw-alias-label-primary);border-radius:7px;padding:0 8px;font:inherit;font-size:11px}
+.lg-input:focus-visible{outline:none;border-color:var(--dsw-alias-brand-primary)}
+.lg-select{height:26px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-3);color:var(--dsw-alias-label-primary);border-radius:7px;padding:0 6px;font:inherit;font-size:11px}
+.lg-list{flex:1;min-height:0;overflow:auto;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;line-height:1.6;padding:4px 0 10px}
+.lg-line{display:flex;gap:8px;padding:0 10px;white-space:pre-wrap;word-break:break-word;border-left:2px solid transparent}
+.lg-line:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.lg-t{flex:0 0 auto;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums}
+.lg-src{flex:0 0 auto;color:var(--dsw-alias-brand-primary);max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lg-txt{flex:1;min-width:0;color:var(--dsw-alias-label-secondary)}
+.lg-line.is-warn{border-left-color:var(--dsw-alias-state-warn-primary)}
+.lg-line.is-warn .lg-txt{color:var(--dsw-alias-state-warn-primary)}
+.lg-line.is-error{border-left-color:var(--dsw-alias-state-error-primary)}
+.lg-line.is-error .lg-txt{color:var(--dsw-alias-state-error-primary)}
+.lg-line.is-debug .lg-txt{color:var(--dsw-alias-label-tertiary)}
+.lg-foot{flex:0 0 auto;display:flex;gap:10px;align-items:center;padding:4px 10px;border-top:1px solid var(--dsw-alias-border-l1);font-size:11px;color:var(--dsw-alias-label-tertiary)}
+.lg-dot{width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-label-tertiary)}
+.lg-dot.is-live{background:var(--dsw-alias-state-success-primary)}
+.lg-empty{padding:16px;color:var(--dsw-alias-label-tertiary);font-size:12px}
+`;
+
+		function logsDefinition() {
+			return {
+				id: TAB_ID,
+				kind: KIND,
+				keepMounted: true,
+				priority: "extension",
+				title: () => "日志",
+				guide: [{
+					id: "dsh-logs",
+					order: 260,
+					title: () => "日志",
+					description: () => "全局日志实时查看（类似 journalctl -f）",
+				}],
+			};
+		}
+
+		const stamp = (at) => {
+			const date = new Date(at);
+			const pad = (value, width) => String(value).padStart(width ?? 2, "0");
+			return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`;
+		};
+
+		function LogsTab() {
+			const [lines, setLines] = react.useState([]);
+			const [follow, setFollow] = react.useState(true);
+			const [paused, setPaused] = react.useState(false);
+			const [level, setLevel] = react.useState("debug");
+			const [source, setSource] = react.useState("");
+			const [query, setQuery] = react.useState("");
+			const [info, setInfo] = react.useState(null);
+			const [clearing, setClearing] = react.useState(false);
+			const [copied, setCopied] = react.useState(false);
+
+			const sinceRef = react.useRef(0);
+			const listRef = react.useRef(null);
+			const pausedRef = react.useRef(false);
+			pausedRef.current = paused;
+			const followRef = react.useRef(true);
+			followRef.current = follow;
+
+			const pull = react.useCallback(() => {
+				if (pausedRef.current) return;
+				const since = sinceRef.current;
+				fetch(`${TAIL_URL}?since=${since}&limit=800`, { credentials: "same-origin" })
+					.then((res) => res.json())
+					.then((data) => {
+						if (data === null || data.ok !== true || !Array.isArray(data.lines)) return;
+						if (data.lines.length === 0) return;
+						const last = data.lines[data.lines.length - 1];
+						if (typeof last.seq === "number") sinceRef.current = last.seq;
+						setLines((previous) => {
+							const merged = previous.concat(data.lines);
+							return merged.length > MAX_LINES ? merged.slice(-MAX_LINES) : merged;
+						});
+					})
+					.catch(() => {});
+			}, []);
+
+			const pullInfo = react.useCallback(() => {
+				fetch(INFO_URL, { credentials: "same-origin" })
+					.then((res) => res.json())
+					.then((data) => { if (data !== null && data.ok === true) setInfo(data); })
+					.catch(() => {});
+			}, []);
+
+			react.useEffect(() => {
+				pull();
+				pullInfo();
+				const timer = setInterval(() => { pull(); }, 1000);
+				const slow = setInterval(pullInfo, 5000);
+				return () => { clearInterval(timer); clearInterval(slow); };
+			}, [pull, pullInfo]);
+
+			// Follow the tail: only scroll when the reader has not scrolled up.
+			const visible = react.useMemo(() => {
+				const rank = { debug: 0, info: 1, warn: 2, error: 3 };
+				const min = rank[level] ?? 0;
+				const needle = query.trim().toLowerCase();
+				return lines.filter((line) => {
+					if ((rank[line.level] ?? 1) < min) return false;
+					if (source.length > 0 && line.source !== source) return false;
+					if (needle.length > 0 && !line.text.toLowerCase().includes(needle) && !line.source.toLowerCase().includes(needle)) return false;
+					return true;
+				});
+			}, [lines, level, source, query]);
+
+			react.useEffect(() => {
+				if (!follow) return;
+				const box = listRef.current;
+				if (box !== null) box.scrollTop = box.scrollHeight;
+			}, [visible, follow]);
+
+			const clear = () => {
+				setClearing(true);
+				fetch(CLEAR_URL, { method: "POST", credentials: "same-origin" })
+					.then(() => { sinceRef.current = 0; setLines([]); pullInfo(); })
+					.catch(() => {})
+					.finally(() => setClearing(false));
+			};
+
+			const copy = () => {
+				const text = visible.map((line) => `${stamp(line.at)} ${line.source.length > 0 ? `[${line.source}] ` : ""}${line.text}`).join("\n");
+				const done = () => { setCopied(true); setTimeout(() => setCopied(false), 1200); };
+				if (navigator.clipboard !== undefined && typeof navigator.clipboard.writeText === "function") {
+					navigator.clipboard.writeText(text).then(done, done);
+					return;
+				}
+				const area = document.createElement("textarea");
+				area.value = text;
+				document.body.appendChild(area);
+				area.select();
+				try { document.execCommand("copy"); } catch (error) { /* clipboard blocked */ }
+				area.remove();
+				done();
+			};
+
+			const sources = info === null || !Array.isArray(info.sources) ? [] : info.sources;
+
+			return h("div", { className: "lg-root" },
+				h("style", { "data-plugin-css": "dsh-logs", dangerouslySetInnerHTML: { __html: CSS } }),
+				h("div", { className: "lg-bar" },
+					h("select", {
+						className: "lg-select", value: level, title: "最低级别",
+						onChange: (event) => setLevel(event.target.value),
+					}, LEVELS.map((item) => h("option", { key: item, value: item }, item))),
+					h("select", {
+						className: "lg-select", value: source, title: "来源（插件）",
+						onChange: (event) => setSource(event.target.value),
+					},
+						h("option", { value: "" }, "全部来源"),
+						sources.map((item) => h("option", { key: item.source, value: item.source }, `${item.source} (${item.count})`))),
+					h("input", {
+						className: "lg-input", value: query, placeholder: "过滤文字…", spellCheck: false,
+						onChange: (event) => setQuery(event.target.value),
+					}),
+					h("button", {
+						className: "lg-btn" + (paused ? " is-on" : ""), type: "button",
+						onClick: () => setPaused((value) => !value),
+						title: paused ? "继续接收" : "暂停（Host 仍在记录）",
+					}, paused ? "已暂停" : "暂停"),
+					h("button", {
+						className: "lg-btn" + (follow ? " is-on" : ""), type: "button",
+						onClick: () => setFollow((value) => !value),
+						title: "自动滚到底部",
+					}, "跟随"),
+					h("button", { className: "lg-btn", type: "button", onClick: copy, title: "复制当前过滤后的日志" }, copied ? "已复制" : "复制"),
+					h("button", { className: "lg-btn", type: "button", disabled: clearing, onClick: clear, title: "清空 Host 的环形缓冲" }, clearing ? "清空中…" : "清空")),
+				h("div", { ref: listRef, className: "lg-list" },
+					visible.length === 0
+						? h("div", { className: "lg-empty" }, "还没有日志。DSH 与所有插件的 console 输出会实时出现在这里。")
+						: visible.map((line) => h("div", {
+							key: line.seq,
+							className: "lg-line" + (line.level === "error" ? " is-error" : line.level === "warn" ? " is-warn" : line.level === "debug" ? " is-debug" : ""),
+						},
+							h("span", { className: "lg-t" }, stamp(line.at)),
+							line.source.length > 0 ? h("span", { className: "lg-src" }, line.source) : null,
+							h("span", { className: "lg-txt" }, line.text)))),
+				h("div", { className: "lg-foot" },
+					h("span", { className: "lg-dot" + (paused ? "" : " is-live") }),
+					h("span", null, paused ? "已暂停（仍在后台记录）" : "实时"),
+					h("span", null, `${visible.length} / ${lines.length} 条`),
+					info === null ? null : h("span", null, `缓冲 ${info.kept} 条${info.dropped > 0 ? ` · 已丢弃 ${info.dropped}` : ""}`),
+					h("span", { style: { marginLeft: "auto" } }, "上滑可回看，滑到底自动跟随")));
+		}
+
+		function apply(ctx) {
+			ctx.effect(() => {
+				const tabs = ctx.sidebarRightTabs;
+				if (tabs === undefined || typeof tabs.register !== "function") {
+					console.error("[logs] sidebarRightTabs is unavailable");
+					return () => {};
+				}
+				return tabs.register(logsDefinition());
+			}, "logs: page type");
+
+			ctx.inject(["slots"], (scope) => {
+				if (!scope || !scope.slots || typeof scope.slots.register !== "function") return;
+				scope.slots.inject("sidebar.right.pane.tab", () => scope.slots.register(
+					{ name: "sidebar.right.pane.tab", key: TAB_ID },
+					() => h(LogsTab)));
+			});
+		}
+
+		exports.name = name;
+		exports.inject = inject;
+		exports.apply = apply;
+		exports.__test = { LogsTab, logsDefinition };
+		return module.exports;
+	},
+});
