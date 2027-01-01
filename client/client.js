@@ -82,31 +82,61 @@ window.__ModuleLoader__.load({
 			const [info, setInfo] = react.useState(null);
 			const [clearing, setClearing] = react.useState(false);
 			const [copied, setCopied] = react.useState(false);
+			const [rawMode, setRawMode] = react.useState(false);
 
 			const sinceRef = react.useRef(0);
+			// Host 的启动时间：插件重载/进程重启后它会变，seq 也会从头开始，
+			// 这时继续用旧的 since 会永远拉不到新行（面板"卡住"就是这个原因）。
+			const epochRef = react.useRef(0);
 			const listRef = react.useRef(null);
 			const pausedRef = react.useRef(false);
 			pausedRef.current = paused;
 			const followRef = react.useRef(true);
 			followRef.current = follow;
 
-			const pull = react.useCallback(() => {
+			const pull = react.useCallback((full) => {
 				if (pausedRef.current) return;
-				const since = sinceRef.current;
-				fetch(`${TAIL_URL}?since=${since}&limit=2000`, { credentials: "same-origin" })
-					.then((res) => res.json())
-					.then((data) => {
-						if (data === null || data.ok !== true || !Array.isArray(data.lines)) return;
-						if (data.lines.length === 0) return;
-						const last = data.lines[data.lines.length - 1];
-						if (typeof last.seq === "number") sinceRef.current = last.seq;
-						setLines((previous) => {
-							const merged = previous.concat(data.lines);
-							return merged.length > MAX_LINES ? merged.slice(-MAX_LINES) : merged;
-						});
-					})
-					.catch(() => {});
+				const request = (reset) => {
+					const since = reset === true ? 0 : sinceRef.current;
+					return fetch(`${TAIL_URL}?since=${since}&limit=2000`, { credentials: "same-origin" })
+						.then((res) => res.json())
+						.then((data) => {
+							if (data === null || data.ok !== true || !Array.isArray(data.lines)) return false;
+							// Host 重启过（epoch 变了）或 seq 倒退了：丢掉本地副本，从头发一遍。
+							const restarted = (typeof data.epoch === "number" && epochRef.current !== 0 && data.epoch !== epochRef.current)
+								|| (typeof data.seq === "number" && data.seq < sinceRef.current);
+							if (restarted) {
+								epochRef.current = typeof data.epoch === "number" ? data.epoch : 0;
+								sinceRef.current = 0;
+								setLines([]);
+								if (reset !== true) return request(true);
+								return false;
+							}
+							if (typeof data.epoch === "number") epochRef.current = data.epoch;
+							if (data.lines.length === 0) return false;
+							const last = data.lines[data.lines.length - 1];
+							if (typeof last.seq === "number") sinceRef.current = last.seq;
+							setLines((previous) => {
+								const merged = reset === true ? data.lines : previous.concat(data.lines);
+								return merged.length > MAX_LINES ? merged.slice(-MAX_LINES) : merged;
+							});
+							return true;
+						})
+						.catch(() => false);
+				};
+				return request(full === true);
 			}, []);
+
+			const toggleRaw = () => {
+				const next = !rawMode;
+				setRawMode(next);
+				fetch("/dsh-logs/raw", {
+					method: "POST",
+					credentials: "same-origin",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ on: next }),
+				}).catch(() => {});
+			};
 
 			const pullInfo = react.useCallback(() => {
 				fetch(INFO_URL, { credentials: "same-origin" })
@@ -115,12 +145,30 @@ window.__ModuleLoader__.load({
 					.catch(() => {});
 			}, []);
 
+			const lastGrowRef = react.useRef(0);
+			const lastGrowAtRef = react.useRef(Date.now());
+			const lineCountRef = react.useRef(0);
+			lineCountRef.current = lines.length;
+
 			react.useEffect(() => {
-				pull();
+				void pull();
 				pullInfo();
-				const timer = setInterval(() => { pull(); }, 1000);
+				const timer = setInterval(() => { void pull(false); }, 1000);
 				const slow = setInterval(pullInfo, 5000);
-				return () => { clearInterval(timer); clearInterval(slow); };
+				// 兜底自愈：15 秒没长过一行就整份重拉，避免任何一次状态错位让视图永久卡住。
+				const watchdog = setInterval(() => {
+					if (pausedRef.current) return;
+					if (lineCountRef.current !== lastGrowRef.current) {
+						lastGrowRef.current = lineCountRef.current;
+						lastGrowAtRef.current = Date.now();
+						return;
+					}
+					if (Date.now() - lastGrowAtRef.current > 15000) {
+						lastGrowAtRef.current = Date.now();
+						void pull(true);
+					}
+				}, 3000);
+				return () => { clearInterval(timer); clearInterval(slow); clearInterval(watchdog); };
 			}, [pull, pullInfo]);
 
 			// Follow the tail: only scroll when the reader has not scrolled up.
@@ -128,13 +176,14 @@ window.__ModuleLoader__.load({
 				const rank = { debug: 0, info: 1, warn: 2, error: 3 };
 				const min = rank[level] ?? 0;
 				const needle = query.trim().toLowerCase();
+				const minLevel = rawMode ? 0 : min;
 				return lines.filter((line) => {
-					if ((rank[line.level] ?? 1) < min) return false;
+					if ((rank[line.level] ?? 1) < minLevel) return false;
 					if (source.length > 0 && line.source !== source) return false;
 					if (needle.length > 0 && !line.text.toLowerCase().includes(needle) && !line.source.toLowerCase().includes(needle)) return false;
 					return true;
 				});
-			}, [lines, level, source, query]);
+			}, [lines, level, source, query, rawMode]);
 
 			react.useEffect(() => {
 				if (!follow) return;
@@ -151,7 +200,7 @@ window.__ModuleLoader__.load({
 			};
 
 			const copy = () => {
-				const text = visible.map((line) => `${stamp(line.at)} ${line.source.length > 0 ? `[${line.source}] ` : ""}${line.text}`).join("\n");
+				const text = visible.map((line) => `${stamp(line.at)} ${line.source.length > 0 ? `[${line.source}] ` : ""}${rawMode ? (line.raw ?? line.text) : line.text}`).join("\n");
 				const done = () => { setCopied(true); setTimeout(() => setCopied(false), 1200); };
 				if (navigator.clipboard !== undefined && typeof navigator.clipboard.writeText === "function") {
 					navigator.clipboard.writeText(text).then(done, done);
@@ -195,6 +244,10 @@ window.__ModuleLoader__.load({
 						onClick: () => setFollow((value) => !value),
 						title: "自动滚到底部",
 					}, "跟随"),
+					h("button", {
+						className: "lg-btn" + (rawMode ? " is-on" : ""), type: "button", onClick: toggleRaw,
+						title: "原始模式：不摘要、连 debug/良性噪音也显示，缓冲扩到 20000 条",
+					}, "原始"),
 					h("button", { className: "lg-btn", type: "button", onClick: copy, title: "复制当前过滤后的日志" }, copied ? "已复制" : "复制"),
 					h("button", { className: "lg-btn", type: "button", disabled: clearing, onClick: clear, title: "清空 Host 的环形缓冲" }, clearing ? "清空中…" : "清空")),
 				h("div", { ref: listRef, className: "lg-list" },
@@ -206,7 +259,7 @@ window.__ModuleLoader__.load({
 						},
 							h("span", { className: "lg-t" }, stamp(line.at)),
 							line.source.length > 0 ? h("span", { className: "lg-src" }, line.source) : null,
-							h("span", { className: "lg-txt" }, line.text)))),
+							h("span", { className: "lg-txt" }, rawMode ? (line.raw ?? line.text) : line.text)))),
 				h("div", { className: "lg-foot" },
 					h("span", { className: "lg-dot" + (paused ? "" : " is-live") }),
 					h("span", null, paused ? "已暂停（仍在后台记录）" : "实时"),
