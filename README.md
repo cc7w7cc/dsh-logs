@@ -51,11 +51,33 @@ dsh plugin --profile web add github:cc7w7cc/dsh-logs
 - 未捕获的 Promise 异常
 - 保留最近 **5000 条**，超出后丢最早的
 
+## 记录范围（补充：结构化事件）
+
+除了进程输出，还订阅了 **78 个 Cordis 事件**（`source` 显示为 `event`）：
+
+| 事件 | 显示成 |
+|---|---|
+| `session/event` | `seq=33161 type=step/start`（会话里的每条事件） |
+| `session/created` / `disposed` | `session=<id>` |
+| `session/flush` | `session=<id>` |
+| `agent/assistant-stream` | `frame=start/chunk/end`（限速 5 行/秒） |
+| `agent/status` | `status=idle/running` |
+| `tools/result` | `tool=<名字> ok=<成功>` |
+| `plugin-manager/install-state` | `phase=… name=…`（插件安装阶段） |
+| `plugin-manager/install-log` | 安装输出原文 |
+| `plugin-manager/changed` | 插件/包变更 |
+| `domain/changed` | `table=… key=… op=…`（存储写入） |
+| `settings/document-updated` | `ns=… rev=…` |
+| `app-boot/config-reload` | profile 补丁重新组合 |
+| …还有 60 多个 | JSON 摘要（深度 2、单值 120 字、整行 220 字） |
+
+**只订阅 `emit` / `parallel` 事件。** `waterfall` / `serial` / `bail` 是决策链，监听者不调 `next()` 就会把 DSH 的流程截断，所以日志器不碰它们。
+
 ## 限制
 
 - 从**插件加载那一刻**开始记录。插件装好之前的启动日志不在里面（那时还没有它）。
-- DSH 的日志本身不带级别，所以 stdout 一律记为 `info`，只有 stderr 记为 `error`。按文本猜级别只会更糟。
-- 会话切换、插件安装进度这类**结构化事件**目前不会出现（它们不走 stdout）。需要的话可以加 Cordis 事件钩子，见下。
+- DSH 的输出本身不带级别，stdout 一律记为 `info`，只有 stderr 记为 `error`。按文本猜级别只会更糟。
+- 插件安装**进度条**目前没有百分比可读：`install-state` 只有阶段（phase），没有 0–100%。界面上先按阶段文字呈现。
 
 ## 开发者
 
