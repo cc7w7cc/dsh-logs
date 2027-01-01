@@ -227,6 +227,25 @@ window.__ModuleLoader__.load({
 				h("style", { "data-plugin-css": "dsh-logs", dangerouslySetInnerHTML: { __html: CSS } }),
 				h("div", { className: "lg-bar" },
 					h("select", {
+						className: "lg-select",
+						value: info !== null && typeof info.retention === "string" ? info.retention : "week",
+						title: "磁盘日志保留多久（按天切分文件），过期自动删除",
+						onChange: (event) => {
+							const next = event.target.value;
+							fetch("/dsh-logs/retention", {
+								method: "POST",
+								credentials: "same-origin",
+								headers: { "content-type": "application/json" },
+								body: JSON.stringify({ retention: next }),
+							}).then(() => pullInfo()).catch(() => {});
+						},
+					},
+						h("option", { value: "day" }, "保留 1 天"),
+						h("option", { value: "week" }, "保留 1 周"),
+						h("option", { value: "month" }, "保留 1 个月"),
+						h("option", { value: "never" }, "永不删除"),
+						h("option", { value: "manual" }, "手动清理")),
+					h("select", {
 						className: "lg-select", value: level, title: "最低级别",
 						onChange: (event) => setLevel(event.target.value),
 					}, LEVELS.map((item) => h("option", { key: item, value: item }, item))),
@@ -275,7 +294,9 @@ window.__ModuleLoader__.load({
 					h("span", null, `${visible.length} / ${lines.length} 条`),
 					info === null ? null : h("span", null, `缓冲 ${info.kept} 条${info.dropped > 0 ? ` · 已丢弃 ${info.dropped} 条（环形上限 5000）` : ""}`),
 					info === null || info.dropped === 0 ? null : h("span", { style: { color: "var(--dsw-alias-state-warn-primary)" } }, "早期的行已滑出内存窗口"),
-					info === null || typeof info.file !== "string" ? null : h("span", { title: "完整历史（含已滑出内存窗口的行）" }, `磁盘 ${info.file}`),
+					info === null || typeof info.file !== "string" ? null : h("span", {
+						title: `${info.files?.length ?? 0} 个文件，共 ${Math.round((info.totalBytes ?? 0) / 1024 / 1024 * 10) / 10}MB`,
+					}, `磁盘 ${info.retention === "never" || info.retention === "manual" ? "不自动删" : "自动清理"} · ${Math.round((info.totalBytes ?? 0) / 1024)}KB`),
 					h("span", { style: { marginLeft: "auto" } }, "上滑可回看，滑到底自动跟随")));
 		}
 
