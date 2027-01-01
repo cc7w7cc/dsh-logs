@@ -265,7 +265,8 @@ window.__ModuleLoader__.load({
 					h("span", null, paused ? "已暂停（仍在后台记录）" : "实时"),
 					h("span", null, `${visible.length} / ${lines.length} 条`),
 					info === null ? null : h("span", null, `缓冲 ${info.kept} 条${info.dropped > 0 ? ` · 已丢弃 ${info.dropped} 条（环形上限 5000）` : ""}`),
-					info === null || info.dropped === 0 ? null : h("span", { style: { color: "var(--dsw-alias-state-warn-primary)" } }, "早期的行已被挤出缓冲"),
+					info === null || info.dropped === 0 ? null : h("span", { style: { color: "var(--dsw-alias-state-warn-primary)" } }, "早期的行已滑出内存窗口"),
+					info === null || typeof info.file !== "string" ? null : h("span", { title: "完整历史（含已滑出内存窗口的行）" }, `磁盘 ${info.file}`),
 					h("span", { style: { marginLeft: "auto" } }, "上滑可回看，滑到底自动跟随")));
 		}
 

@@ -44,12 +44,40 @@ dsh plugin --profile web add github:cc7w7cc/dsh-logs
 | 复制 | 复制当前过滤后的全部内容 |
 | 清空 | 清空 Host 里的环形缓冲（采集继续） |
 
+## 滚动窗口与磁盘历史
+
+界面是一个**滚动窗口**，和 `journalctl -f` 一样：
+
+- 最新的行持续追加在底部，自动跟随
+- 内存窗口一满（普通 5000 条 / 原始模式 20000 条），**最上面的行自动滑出**，不会卡住
+- 滑出内存不等于丢：每一行同时写入 `~/.dsh/logs/dsh-logs.log`（超过 20MB 轮转成 `.1`），
+  页脚会显示这个路径，完整历史都在里面
+
+```sh
+tail -f ~/.dsh/logs/dsh-logs.log        # 在终端里看同一份
+grep -i error ~/.dsh/logs/dsh-logs.log  # 翻旧记录
+```
+
 ## 记录范围
 
 - **所有**插件和 DSH 自身的 `console.log / info / warn / error` 输出
 - 写到 stderr 的内容标记为 `error`（错误级别）
 - 未捕获的 Promise 异常
 - 保留最近 **5000 条**，超出后丢最早的
+
+## 滚动窗口与磁盘历史
+
+界面是一个**滚动窗口**，和 `journalctl -f` 一样：
+
+- 最新的行持续追加在底部，自动跟随
+- 内存窗口一满（普通 5000 条 / 原始模式 20000 条），**最上面的行自动滑出**，不会卡住
+- 滑出内存不等于丢：每一行同时写入 `~/.dsh/logs/dsh-logs.log`（超过 20MB 轮转成 `.1`），
+  页脚会显示这个路径，完整历史都在里面
+
+```sh
+tail -f ~/.dsh/logs/dsh-logs.log        # 在终端里看同一份
+grep -i error ~/.dsh/logs/dsh-logs.log  # 翻旧记录
+```
 
 ## 记录范围（补充：结构化事件）
 
