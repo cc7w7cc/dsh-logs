@@ -73,9 +73,26 @@ dsh plugin --profile web add github:cc7w7cc/dsh-logs
 
 **只订阅 `emit` / `parallel` 事件。** `waterfall` / `serial` / `bail` 是决策链，监听者不调 `next()` 就会把 DSH 的流程截断，所以日志器不碰它们。
 
+## 想连启动过程一起看
+
+插件本身要等 profile 组合完才加载，DSH 自己的启动输出（约 20–30 秒）那时已经过去了。
+把 DSH 的输出重定向到文件，本插件会在加载时**回填**该文件并持续跟随：
+
+```sh
+dsh web --port 3080 >> ~/.dsh/logs/dsh-web.log 2>&1
+```
+
+默认路径 `~/.dsh/logs/dsh-web.log`，可用 `DSH_LOGS_FILE=/别的/路径` 指定。回填的行来源显示为 `file`。
+
+## 浏览器端的报错
+
+各个插件的 **client 半边**（跑在浏览器里）的 `console` 输出和未捕获错误，
+会通过 `POST /dsh-logs/append` 转发到这里，来源显示为 `client`。
+没有这一步，这些报错只在开发者工具里，宿主看不到。
+
 ## 限制
 
-- 从**插件加载那一刻**开始记录。插件装好之前的启动日志不在里面（那时还没有它）。
+- 不重定向输出的话，从**插件加载那一刻**开始记录；启动过程见上一节。
 - DSH 的输出本身不带级别，stdout 一律记为 `info`，只有 stderr 记为 `error`。按文本猜级别只会更糟。
 - 插件安装**进度条**目前没有百分比可读：`install-state` 只有阶段（phase），没有 0–100%。界面上先按阶段文字呈现。
 

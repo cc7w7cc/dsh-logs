@@ -215,7 +215,67 @@ window.__ModuleLoader__.load({
 					h("span", { style: { marginLeft: "auto" } }, "上滑可回看，滑到底自动跟随")));
 		}
 
+		/**
+		 * Forward this browser half's console output and uncaught errors to the Host.
+		 * Client-side failures only ever show up in the browser devtools, which is
+		 * exactly the place someone reading this panel is not looking.
+		 */
+		function installClientLogForwarding() {
+			if (typeof window === "undefined") return () => {};
+			const queue = [];
+			let flushing = false;
+			const flush = () => {
+				if (flushing || queue.length === 0) return;
+				flushing = true;
+				const batch = queue.splice(0, 100);
+				fetch("/dsh-logs/append", {
+					method: "POST",
+					credentials: "same-origin",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ lines: batch }),
+				})
+					.catch(() => {})
+					.finally(() => { flushing = false; });
+			};
+			const send = (level, text) => {
+				if (queue.length > 400) return;
+				queue.push({ level, text: String(text).slice(0, 2000) });
+				setTimeout(flush, 250);
+			};
+			const render = (args) => args.map((item) => {
+				if (typeof item === "string") return item;
+				if (item instanceof Error) return item.stack ?? `${item.name}: ${item.message}`;
+				try { return JSON.stringify(item); } catch (e) { return String(item); }
+			}).join(" ");
+
+			const restores = [];
+			for (const level of ["log", "info", "warn", "error"]) {
+				const original = console[level];
+				if (typeof original !== "function") continue;
+				console[level] = (...args) => {
+					try { send(level === "warn" ? "warn" : level === "error" ? "error" : "info", render(args)); } catch (e) {}
+					return original.apply(console, args);
+				};
+				restores.push(() => { console[level] = original; });
+			}
+			const onError = (event) => {
+				send("error", `[uncaught] ${event.message ?? ""} @ ${event.filename ?? "?"}:${event.lineno ?? 0}`);
+			};
+			const onRejection = (event) => {
+				const reason = event.reason;
+				send("error", `[unhandled] ${reason instanceof Error ? (reason.stack ?? reason.message) : String(reason)}`);
+			};
+			window.addEventListener("error", onError);
+			window.addEventListener("unhandledrejection", onRejection);
+			return () => {
+				for (const undo of restores) { try { undo(); } catch (e) {} }
+				window.removeEventListener("error", onError);
+				window.removeEventListener("unhandledrejection", onRejection);
+			};
+		}
+
 		function apply(ctx) {
+			ctx.effect(() => installClientLogForwarding(), "logs: client capture");
 			ctx.effect(() => {
 				const tabs = ctx.sidebarRightTabs;
 				if (tabs === undefined || typeof tabs.register !== "function") {
