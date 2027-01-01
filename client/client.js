@@ -21,6 +21,8 @@ window.__ModuleLoader__.load({
 		const INFO_URL = "/dsh-logs/info";
 		const CLEAR_URL = "/dsh-logs/clear";
 		const MAX_LINES = 10000;
+		// 屏幕上最多渲染这么多行：DOM 节点数比数组本身贵得多。
+		const RENDER_LINES = 600;
 		const LEVELS = ["debug", "info", "warn", "error"];
 
 		const CSS = `
@@ -185,11 +187,15 @@ window.__ModuleLoader__.load({
 				});
 			}, [lines, level, source, query, rawMode]);
 
+			// 显示窗口：跟随时就取尾部；往上翻时保留一个滑动窗口，避免一次渲染上万节点。
+			const shown = react.useMemo(() => (visible.length > RENDER_LINES ? visible.slice(-RENDER_LINES) : visible), [visible]);
+			const hidden = visible.length - shown.length;
+
 			react.useEffect(() => {
 				if (!follow) return;
 				const box = listRef.current;
 				if (box !== null) box.scrollTop = box.scrollHeight;
-			}, [visible, follow]);
+			}, [shown, follow]);
 
 			const clear = () => {
 				setClearing(true);
@@ -200,7 +206,7 @@ window.__ModuleLoader__.load({
 			};
 
 			const copy = () => {
-				const text = visible.map((line) => `${stamp(line.at)} ${line.source.length > 0 ? `[${line.source}] ` : ""}${rawMode ? (line.raw ?? line.text) : line.text}`).join("\n");
+				const text = shown.map((line) => `${stamp(line.at)} ${line.source.length > 0 ? `[${line.source}] ` : ""}${rawMode ? (line.raw ?? line.text) : line.text}`).join("\n");
 				const done = () => { setCopied(true); setTimeout(() => setCopied(false), 1200); };
 				if (navigator.clipboard !== undefined && typeof navigator.clipboard.writeText === "function") {
 					navigator.clipboard.writeText(text).then(done, done);
@@ -251,9 +257,12 @@ window.__ModuleLoader__.load({
 					h("button", { className: "lg-btn", type: "button", onClick: copy, title: "复制当前过滤后的日志" }, copied ? "已复制" : "复制"),
 					h("button", { className: "lg-btn", type: "button", disabled: clearing, onClick: clear, title: "清空 Host 的环形缓冲" }, clearing ? "清空中…" : "清空")),
 				h("div", { ref: listRef, className: "lg-list" },
+					hidden > 0
+						? h("div", { className: "lg-empty", style: { padding: "4px 10px" } }, `上面还有 ${hidden} 行未渲染（完整历史见磁盘文件）`)
+						: null,
 					visible.length === 0
 						? h("div", { className: "lg-empty" }, "还没有日志。DSH 与所有插件的 console 输出会实时出现在这里。")
-						: visible.map((line) => h("div", {
+						: shown.map((line) => h("div", {
 							key: line.seq,
 							className: "lg-line" + (line.level === "error" ? " is-error" : line.level === "warn" ? " is-warn" : line.level === "debug" ? " is-debug" : ""),
 						},
